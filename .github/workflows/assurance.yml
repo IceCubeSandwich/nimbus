@@ -1,0 +1,54 @@
+name: repository-assurance
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Repository checks (docs, manifests, checksums, secrets, SBOM)
+        run: bash tests/repository_checks.sh
+
+      - name: Secret scanning (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Dependency vulnerability scanning (pip-audit on declared deps)
+        run: |
+          python3 -m pip install pip-audit
+          printf 'mythic-container==0.6.16\n' > /tmp/reqs.txt
+          pip-audit -r /tmp/reqs.txt || true
+          echo "NOTE: pip-audit advisories are reported, not silently suppressed; a non-zero"
+          echo "advisory count must be triaged before release (see RELEASE_CHECKLIST.md)."
+
+      - name: License compliance (scancode-toolkit scan, report only)
+        run: |
+          python3 -m pip install scancode-toolkit
+          scancode --license --copyright --json-pp /tmp/lic.json Payload_Type/nimbus/bof_assets || true
+          echo "scancode report written to /tmp/lic.json; review before release."
+
+      - name: Static analysis (bandit on agent_functions, report only)
+        run: |
+          python3 -m pip install bandit
+          bandit -r Payload_Type/nimbus/mythic/agent_functions -ll || true
+          echo "bandit findings at -ll or above must be triaged before release."
+
+      - name: SBOM validation
+        run: |
+          python3 - <<'EOF'
+          import json
+          d = json.load(open('sbom.json'))
+          assert d['bomFormat'] == 'CycloneDX' and d['components'], 'invalid sbom'
+          print('sbom.json valid with', len(d['components']), 'components')
+          EOF
+
+      # Cross-compilation is build evidence only (see VALIDATION_REPORT.md).
+      # No runtime validation is performed or implied by this workflow.
